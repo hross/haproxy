@@ -10725,8 +10725,16 @@ static enum act_return hlua_action(struct act_rule *rule, struct proxy *px,
 	}
 
  end:
-	if (act_ret != ACT_RET_YIELD && hlua)
+	if (act_ret != ACT_RET_YIELD && hlua) {
 		hlua->wake_time = TICK_ETERNITY;
+		/* the action is finished, drop the timer it may have set on
+		 * the channel while it was yielding, as other actions do.
+		 */
+		if (dir == SMP_OPT_DIR_REQ)
+			s->req.analyse_exp = TICK_ETERNITY;
+		else
+			s->res.analyse_exp = TICK_ETERNITY;
+	}
 	return act_ret;
 }
 

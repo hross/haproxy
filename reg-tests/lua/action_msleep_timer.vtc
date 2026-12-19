@@ -1,0 +1,84 @@
+varnishtest "Lua: the timer of an action calling core.msleep() is dropped when it ends"
+
+# A Lua action calling core.msleep() sets the channel's analyse_exp. Once
+# the action is finished, this timer must be dropped. Otherwise, it stays
+# expired and:
+#  - when tune.max-rules-at-once interrupts the ruleset after the action,
+#    the stream loops on the timer and the watchdog kills the process.
+#  - a "wait-for-body" (or a "pause") rule after the action sees an
+#    expired timer and stops waiting at once.
+
+feature ignore_unknown_macro
+
+feature cmd "$HAPROXY_PROGRAM -cc 'feature(LUA)'"
+
+server s1 {
+    rxreq
+    txresp
+} -start
+
+haproxy h1 -conf {
+    global
+    .if feature(THREAD)
+        thread-groups 1
+    .endif
+
+        tune.max-rules-at-once 2
+        tune.lua.bool-sample-conversion normal
+        lua-load ${testdir}/action_msleep_timer.lua
+
+    defaults
+        mode http
+        timeout client 30s
+        timeout server 30s
+        timeout connect 30s
+
+    frontend fe1
+        bind "fd@${fe1}"
+        http-request lua.msleep
+        http-request set-var(txn.v1) int(1)
+        http-request set-var(txn.v2) int(2)
+        http-request set-var(txn.v3) int(3)
+        http-request return status 200 hdr x-req %[var(txn.v3)]
+
+    frontend fe2
+        bind "fd@${fe2}"
+        default_backend be2
+
+    backend be2
+        http-response lua.msleep
+        http-response set-var(txn.v1) int(1)
+        http-response set-var(txn.v2) int(2)
+        http-response set-var(txn.v3) int(3)
+        http-response set-header x-res %[var(txn.v3)]
+        server s1 ${s1_addr}:${s1_port}
+
+    frontend fe3
+        bind "fd@${fe3}"
+        http-request lua.msleep
+        http-request wait-for-body time 5s
+        http-request return status 200 hdr x-len %[req.body_size]
+} -start
+
+client c1 -connect ${h1_fe1_sock} {
+    txreq -url "/"
+    rxresp
+    expect resp.status == 200
+    expect resp.http.x-req == "3"
+} -run
+
+client c2 -connect ${h1_fe2_sock} {
+    txreq -url "/"
+    rxresp
+    expect resp.status == 200
+    expect resp.http.x-res == "3"
+} -run
+
+client c3 -connect ${h1_fe3_sock} {
+    txreq -req POST -url "/" -hdr "content-length: 5" -nolen
+    delay 0.5
+    send "hello"
+    rxresp
+    expect resp.status == 200
+    expect resp.http.x-len == "5"
+} -run
