@@ -1,0 +1,66 @@
+varnishtest "Lua: rules interrupted by max-rules-at-once after a core.msleep()"
+
+# A Lua action calling core.msleep() leaves an expired analyse_exp behind
+# it. When the ruleset is then interrupted by tune.max-rules-at-once, this
+# timer must not prevent the rules from being evaluated again, otherwise
+# the stream loops on it and the watchdog kills the process.
+
+feature ignore_unknown_macro
+
+feature cmd "$HAPROXY_PROGRAM -cc 'feature(LUA)'"
+
+server s1 {
+    rxreq
+    txresp
+} -start
+
+haproxy h1 -conf {
+    global
+    .if feature(THREAD)
+        thread-groups 1
+    .endif
+
+        tune.max-rules-at-once 2
+        tune.lua.bool-sample-conversion normal
+        lua-load ${testdir}/msleep_max_rules.lua
+
+    defaults
+        mode http
+        timeout client 30s
+        timeout server 30s
+        timeout connect 30s
+
+    frontend fe1
+        bind "fd@${fe1}"
+        http-request lua.msleep
+        http-request set-var(txn.v1) int(1)
+        http-request set-var(txn.v2) int(2)
+        http-request set-var(txn.v3) int(3)
+        http-request return status 200 hdr x-req %[var(txn.v3)]
+
+    frontend fe2
+        bind "fd@${fe2}"
+        default_backend be2
+
+    backend be2
+        http-response lua.msleep
+        http-response set-var(txn.v1) int(1)
+        http-response set-var(txn.v2) int(2)
+        http-response set-var(txn.v3) int(3)
+        http-response set-header x-res %[var(txn.v3)]
+        server s1 ${s1_addr}:${s1_port}
+} -start
+
+client c1 -connect ${h1_fe1_sock} {
+    txreq -url "/"
+    rxresp
+    expect resp.status == 200
+    expect resp.http.x-req == "3"
+} -run
+
+client c2 -connect ${h1_fe2_sock} {
+    txreq -url "/"
+    rxresp
+    expect resp.status == 200
+    expect resp.http.x-res == "3"
+} -run

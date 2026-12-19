@@ -690,6 +690,12 @@ int http_process_req_common(struct stream *s, struct channel *req, int an_bit, s
 
  return_prx_fyield:
 	channel_dont_connect(req);
+	/* a forced yield is resumed by task_wakeup(), not by a timer. Drop
+	 * an expired timer left by a previous yielding action, otherwise
+	 * process_stream() loops on it without calling the analyser.
+	 */
+	if (tick_is_expired(req->analyse_exp, now_ms))
+		req->analyse_exp = TICK_ETERNITY;
 	TRACE_DEVEL("forced yield",
 			STRM_EV_STRM_ANA|STRM_EV_HTTP_ANA, s, txn);
 	return 0;
@@ -2181,6 +2187,9 @@ int http_process_res_common(struct stream *s, struct channel *rep, int an_bit, s
 
  return_prx_fyield:
 	channel_dont_close(rep);
+	/* see http_process_req_common() */
+	if (tick_is_expired(rep->analyse_exp, now_ms))
+		rep->analyse_exp = TICK_ETERNITY;
 	TRACE_DEVEL("forced yield",
 			STRM_EV_STRM_ANA|STRM_EV_HTTP_ANA, s, txn);
 	return 0;
